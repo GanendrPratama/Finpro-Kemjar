@@ -1,5 +1,6 @@
 from flask import Flask, request, abort
 import os
+import html
 
 app = Flask(__name__)
 
@@ -27,6 +28,9 @@ NAVBAR = """
     </div>
 </div>
 """
+
+# Whitelist for LFI Remediation
+ALLOWED_FILES = {'about.txt', 'contact.txt'}
 
 @app.route('/')
 def home():
@@ -59,14 +63,13 @@ def home():
     </html>
     """
 
-# --- VULNERABILITY 1: REFLECTED XSS ---
+# --- REMEDIATION 1: REFLECTED XSS ---
 @app.route('/search')
 def search():
-    # REAL VULNERABILITY: 
-    # We are taking the 'q' parameter and inserting it directly into the HTML string.
-    # Flask does not auto-escape strings returned this way.
-    # Attack: /search?q=<script>alert(1)</script>
+    # REMEDIATION:
+    # Use html.escape() to sanitize input before rendering it in HTML.
     query = request.args.get('q', '')
+    safe_query = html.escape(query)
     
     return f"""
     <html>
@@ -75,7 +78,7 @@ def search():
         {NAVBAR}
         <div class="container">
             <h1>Search Results</h1>
-            <p>You searched for: <strong>{query}</strong></p>
+            <p>You searched for: <strong>{safe_query}</strong></p>
             <div class="alert">
                 No employees found matching that criteria.
             </div>
@@ -86,31 +89,36 @@ def search():
     </html>
     """
 
-# --- VULNERABILITY 2: LOCAL FILE INCLUSION (LFI) ---
+# --- REMEDIATION 2: LOCAL FILE INCLUSION (LFI) ---
 @app.route('/view')
 def view_doc():
-    # REAL VULNERABILITY:
-    # Taking 'page' parameter and passing it directly to open().
-    # No sanitization of "../" allows directory traversal.
-    # Attack: /view?page=../../../../etc/passwd (Linux) or /view?page=../../../../windows/win.ini (Windows)
-    # Attack: /view?page=app.py (View Source Code)
+    # REMEDIATION:
+    # 1. Validate against a whitelist.
+    # 2. Strip directory traversal characters using os.path.basename.
     
     filename = request.args.get('page', 'about.txt')
     
+    # Validation 1: Check whitelist
+    if filename not in ALLOWED_FILES:
+        abort(403) # Forbidden
+    
+    # Validation 2: Ensure no path traversal
+    safe_filename = os.path.basename(filename)
+    
     content = ""
     try:
-        # Create dummy files if they don't exist so the site works normally at first
-        if filename in ['about.txt', 'contact.txt'] and not os.path.exists(filename):
-            with open(filename, 'w') as f:
-                if filename == 'about.txt': f.write("CorpNet was founded in 2024 to provide vulnerable apps.")
-                if filename == 'contact.txt': f.write("IT Support: support@corpnet.local\nPhone: 555-0199")
+        # Create dummy files if they don't exist
+        if safe_filename in ALLOWED_FILES and not os.path.exists(safe_filename):
+            with open(safe_filename, 'w') as f:
+                if safe_filename == 'about.txt': f.write("CorpNet was founded in 2024 to provide vulnerable apps.")
+                if safe_filename == 'contact.txt': f.write("IT Support: support@corpnet.local\nPhone: 555-0199")
 
-        # THE VULNERABLE LINE
-        with open(filename, 'r') as f:
+        # Safe open
+        with open(safe_filename, 'r') as f:
             content = f.read()
             
     except FileNotFoundError:
-        content = f"Error: File '{filename}' not found."
+        content = f"Error: File '{safe_filename}' not found."
     except Exception as e:
         content = f"System Error: {str(e)}"
 
@@ -122,9 +130,9 @@ def view_doc():
         <div class="container">
             <h1>Document Viewer</h1>
             <div style="background: #e2e8f0; padding: 10px; border-radius: 4px; margin-bottom: 10px;">
-                Reading file: <code>{filename}</code>
+                Reading file: <code>{html.escape(safe_filename)}</code>
             </div>
-            <pre>{content}</pre>
+            <pre>{html.escape(content)}</pre>
             <br>
             <a href="/" class="btn">Back to Home</a>
         </div>
@@ -133,7 +141,5 @@ def view_doc():
     """
 
 if __name__ == '__main__':
-    # Run on all interfaces so you can test from other devices if needed
-    # debug=True gives you the interactive debugger (do not use in production!)
-    print("Server running! Access at http://127.0.0.1:5000")
+    print("Secure Server running! Access at http://127.0.0.1:5000")
     app.run(host='0.0.0.0', port=5000, debug=True)
